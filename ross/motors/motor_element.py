@@ -645,7 +645,10 @@ class MotorElement(Element):
 
         Tl_full = self.T_rated * load_torque_ratio
 
-        Rs = self.stator_resistance + self.short_circuit_resistance
+        # The V/f inverter is fed by an ideal DC link, with no additional resistance
+        Rs = self.stator_resistance
+        if not isinstance(element, InverterVF):
+            Rs += self.short_circuit_resistance
         Ip = self.Ip_motor + self.Ip_load
 
         is_closed_loop = isinstance(element, InverterFOC)
@@ -682,9 +685,12 @@ class MotorElement(Element):
                 element,
             )
         else:
-            w_shaft, vas, vbs, vcs = np.vectorize(element.get_current_state)(
-                t_simul, flux_angle_0
-            )
+            if isinstance(element, InverterVF):
+                element.initialize_control_state(dt, flux_angle_0)
+
+            w_shaft, vas, vbs, vcs = np.vectorize(
+                element.get_current_state, otypes=[float] * 4
+            )(t_simul, flux_angle_0)
 
             outputs = _run_motor_time_open_loop(
                 t_simul,
@@ -909,8 +915,9 @@ class MotorElement(Element):
         frequency_s : float or pint.Quantity
             IGBT switching frequency [rad/s].
         time_step : float, optional
-            Time step for the simulation [s].
-            Default is None, which uses the inverter switching period / 200.
+            Time step for the simulation [s]. Default is None, which uses
+            1e-6 s (200 samples per switching period at the default 5 kHz
+            switching frequency).
         load_torque_entrance_time : float, optional
             Time when load torque is applied to the motor shaft [s].
             Default is half the simulation time.
@@ -976,7 +983,7 @@ class MotorElement(Element):
 
         results = self.run(
             t,
-            time_step=time_step or inverter.Ts / 200,
+            time_step=time_step or 1e-6,
             load_torque_entrance_time=load_torque_entrance_time,
             load_torque_ratio=load_torque_ratio,
             element=inverter,
@@ -994,6 +1001,7 @@ class MotorElement(Element):
         time_ramp=1.0,
         frequency_s=None,
         frequency_ref=None,
+        ids_ref=None,
     ):
         """Simulate motor with an inverter under indirect Field-Oriented Control.
 
@@ -1010,8 +1018,9 @@ class MotorElement(Element):
         t : array-like
             Time points to store the computed solution [s].
         time_step : float, optional
-            Time step for the simulation [s].
-            Default is None, which uses the inverter switching period / 200.
+            Time step for the simulation [s]. Default is None, which uses
+            1e-6 s (200 samples per switching period at the default 5 kHz
+            switching frequency).
         load_torque_entrance_time : float, optional
             Time when load torque is applied to the motor shaft [s].
             Default is half the simulation time.
@@ -1027,6 +1036,9 @@ class MotorElement(Element):
         frequency_ref : float or pint.Quantity, optional
             Synchronous electrical frequency reference [rad/s].
             If None, uses half the motor rated frequency.
+        ids_ref : float, optional
+            Magnetizing (direct-axis) current reference [A]. Default is None,
+            which uses the value computed from the rated operating point.
 
         Returns
         -------
@@ -1085,11 +1097,12 @@ class MotorElement(Element):
             Ip_motor=self.Ip_motor,
             time_ramp=time_ramp,
             frequency_ref=float(frequency_ref or self.frequency_rated / 2),
+            ids_ref=ids_ref,
         )
 
         results = self.run(
             t,
-            time_step=time_step or (2 * np.pi / frequency_s) / 200,
+            time_step=time_step or 1e-6,
             load_torque_entrance_time=load_torque_entrance_time,
             load_torque_ratio=load_torque_ratio,
             element=inverter,
